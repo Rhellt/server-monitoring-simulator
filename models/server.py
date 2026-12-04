@@ -2,10 +2,9 @@
 # Серверы с разными профилями нагрузки и фабрика их создания.
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from datetime import datetime
 from random import Random
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from server_monitor.models.alert import (
     Alert,
@@ -18,17 +17,29 @@ from server_monitor.models.exceptions import ValidationError
 DEFAULT_THRESHOLDS = ThresholdConfig()
 
 
-@dataclass(frozen=True)
 class Measurement:
     # Снимок загрузки CPU и RAM в одном такте симуляции.
 
-    timestamp: datetime
-    cpu: ResourceReading
-    ram: ResourceReading
-
-    def __post_init__(self) -> None:
-        if self.timestamp.utcoffset() is None:
+    def __init__(
+        self, timestamp: datetime, cpu: ResourceReading, ram: ResourceReading
+    ) -> None:
+        if timestamp.utcoffset() is None:
             raise ValidationError("Метка времени должна содержать часовой пояс.")
+        self._timestamp = timestamp
+        self._cpu = cpu
+        self._ram = ram
+
+    @property
+    def timestamp(self) -> datetime:
+        return self._timestamp
+
+    @property
+    def cpu(self) -> ResourceReading:
+        return self._cpu
+
+    @property
+    def ram(self) -> ResourceReading:
+        return self._ram
 
     @property
     def resources(self) -> tuple[tuple[ResourceName, ResourceReading], ...]:
@@ -43,34 +54,100 @@ class Measurement:
             if reading.exceeded
         )
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Measurement):
+            return NotImplemented
+        return (self.timestamp, self.cpu, self.ram) == (
+            other.timestamp,
+            other.cpu,
+            other.ram,
+        )
 
-@dataclass(frozen=True)
+
 class BaseServer(ABC):
     # Характеристики сервера, настройки мониторинга и история замеров.
 
     kind: ClassVar[str]
-    name: str
-    cpu_cores: int
-    ram_gb: int
-    thresholds: ThresholdConfig = DEFAULT_THRESHOLDS
-    history: tuple[Measurement, ...] = ()
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name.isprintable():
+    def __init__(
+        self,
+        name: str,
+        cpu_cores: int,
+        ram_gb: int,
+        thresholds: ThresholdConfig = DEFAULT_THRESHOLDS,
+        history: tuple[Measurement, ...] = (),
+    ) -> None:
+        if not isinstance(name, str) or not name.isprintable():
             raise ValidationError("Имя сервера должно состоять из печатных символов.")
-        name = self.name.strip()
+        name = name.strip()
         if not 1 <= len(name) <= 40:
             raise ValidationError("Имя сервера должно содержать от 1 до 40 символов.")
-        object.__setattr__(self, "name", name)
-        if type(self.cpu_cores) is not int or self.cpu_cores < 1:
+        if type(cpu_cores) is not int or cpu_cores < 1:
             raise ValidationError("Число ядер CPU должно быть положительным целым.")
-        if type(self.ram_gb) is not int or self.ram_gb < 1:
+        if type(ram_gb) is not int or ram_gb < 1:
             raise ValidationError("Объём RAM должен быть положительным целым числом.")
+        self._name = name
+        self._cpu_cores = cpu_cores
+        self._ram_gb = ram_gb
+        self._thresholds = thresholds
+        self._history = history
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def cpu_cores(self) -> int:
+        return self._cpu_cores
+
+    @property
+    def ram_gb(self) -> int:
+        return self._ram_gb
+
+    @property
+    def thresholds(self) -> ThresholdConfig:
+        return self._thresholds
+
+    @property
+    def history(self) -> tuple[Measurement, ...]:
+        return self._history
 
     @property
     def latest(self) -> Measurement | None:
         # Вернуть последний замер при его наличии.
         return self.history[-1] if self.history else None
+
+    def with_thresholds(self, thresholds: ThresholdConfig) -> Self:
+        # Создать копию сервера с новыми порогами.
+        return type(self)(
+            self.name, self.cpu_cores, self.ram_gb, thresholds, self.history
+        )
+
+    def with_hardware(self, cpu_cores: int, ram_gb: int) -> Self:
+        # Создать копию сервера с обновлёнными характеристиками.
+        return type(self)(self.name, cpu_cores, ram_gb, self.thresholds, self.history)
+
+    def with_measurement(self, sample: Measurement) -> Self:
+        # Создать копию сервера с новым замером в истории.
+        return type(self)(
+            self.name,
+            self.cpu_cores,
+            self.ram_gb,
+            self.thresholds,
+            (*self.history, sample),
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, BaseServer):
+            return NotImplemented
+        return (
+            type(self) is type(other)
+            and self.name == other.name
+            and self.cpu_cores == other.cpu_cores
+            and self.ram_gb == other.ram_gb
+            and self.thresholds == other.thresholds
+            and self.history == other.history
+        )
 
     @abstractmethod
     def simulate_load(self, random_source: Random) -> tuple[int, int]:
