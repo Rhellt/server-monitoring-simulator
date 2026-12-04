@@ -2,7 +2,6 @@
 # Управление серверами, такты симуляции и журнал предупреждений.
 
 import logging
-from dataclasses import replace
 from datetime import datetime
 from random import Random
 
@@ -44,7 +43,7 @@ class MonitoringService:
         server = ServerFactory.create(kind, name, cpu_cores, ram_gb)
         if any(item.name.casefold() == server.name.casefold() for item in self.servers):
             raise DuplicateServerError(f"Сервер «{server.name}» уже существует.")
-        self._save(replace(self._state, servers=(*self.servers, server)))
+        self._save(MonitoringState((*self.servers, server), self.alerts))
         logger.info("Добавлен сервер %s (%s)", server.name, server.kind)
         return server
 
@@ -52,21 +51,19 @@ class MonitoringService:
         # Удалить сервер из мониторинга, сохранив записи журнала.
         server = self._find_server(name)
         servers = tuple(item for item in self.servers if item is not server)
-        self._save(replace(self._state, servers=servers))
+        self._save(MonitoringState(servers, self.alerts))
         logger.info("Удалён сервер %s", server.name)
 
     def update_thresholds(self, name: str, cpu: int, ram: int) -> None:
         # Проверить и сохранить новые пороги выбранного сервера.
         server = self._find_server(name)
-        self._replace_server(
-            server, replace(server, thresholds=ThresholdConfig(cpu, ram))
-        )
+        self._replace_server(server, server.with_thresholds(ThresholdConfig(cpu, ram)))
         logger.info("Изменены пороги %s: CPU=%s%% RAM=%s%%", server.name, cpu, ram)
 
     def update_hardware(self, name: str, cpu_cores: int, ram_gb: int) -> BaseServer:
         # Изменить характеристики сервера, сохранив пороги и историю замеров.
         server = self._find_server(name)
-        updated = replace(server, cpu_cores=cpu_cores, ram_gb=ram_gb)
+        updated = server.with_hardware(cpu_cores, ram_gb)
         self._replace_server(server, updated)
         logger.info(
             "Изменены характеристики %s: CPU=%d ядер, RAM=%d ГБ",
@@ -82,7 +79,7 @@ class MonitoringService:
             return ()
         timestamp = datetime.now().astimezone()
         updated_servers = []
-        new_alerts = []
+        new_alerts: list[Alert] = []
         for server in self.servers:
             cpu, ram = server.simulate_load(self._random_source)
             sample = Measurement(
@@ -90,7 +87,7 @@ class MonitoringService:
                 ResourceReading(cpu, server.thresholds.cpu),
                 ResourceReading(ram, server.thresholds.ram),
             )
-            updated_servers.append(replace(server, history=(*server.history, sample)))
+            updated_servers.append(server.with_measurement(sample))
             new_alerts.extend(sample.alerts_for(server.name))
 
         servers = tuple(updated_servers)
@@ -119,7 +116,7 @@ class MonitoringService:
 
     def _replace_server(self, original: BaseServer, updated: BaseServer) -> None:
         servers = tuple(updated if item is original else item for item in self.servers)
-        self._save(replace(self._state, servers=servers))
+        self._save(MonitoringState(servers, self.alerts))
 
     def _save(self, state: MonitoringState) -> None:
         self._repository.save(state)
