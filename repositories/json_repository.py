@@ -3,10 +3,8 @@
 
 import json
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
 
 from server_monitor.models.alert import Alert, ResourceReading, ThresholdConfig
@@ -15,10 +13,32 @@ from server_monitor.models.server import BaseServer, Measurement, ServerFactory
 
 
 # Класс-контейнер: хранит текущие серверы и список предупреждений
-@dataclass(frozen=True)
 class MonitoringState:
-    servers: tuple[BaseServer, ...] = ()
-    alerts: tuple[Alert, ...] = ()
+    def __init__(
+        self,
+        servers: tuple[BaseServer, ...] = (),
+        alerts: tuple[Alert, ...] = (),
+    ) -> None:
+        self._servers = servers
+        self._alerts = alerts
+
+    @property
+    def servers(self) -> tuple[BaseServer, ...]:
+        return self._servers
+
+    @property
+    def alerts(self) -> tuple[Alert, ...]:
+        return self._alerts
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MonitoringState):
+            return NotImplemented
+        return self._servers == other._servers and self._alerts == other._alerts
+
+    def __repr__(self) -> str:
+        return (
+            f"MonitoringState(servers={self._servers!r}, alerts={self._alerts!r})"
+        )
 
 
 # Базовый абстрактный класс хранилища (задаёт методы load и save)
@@ -34,24 +54,20 @@ class MonitoringRepository(ABC):
 
 # Запись в JSON через временный файл, чтобы при ошибке не сломать основной
 def write_json(path: Path, data: object) -> None:
-    temp_path: Path | None = None
+    temp_path = path.with_suffix(path.suffix + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False
-        ) as file:
-            temp_path = Path(file.name)
+        with open(temp_path, "w", encoding="utf-8") as file:
             json.dump(data, file, indent=2, ensure_ascii=False)
             file.write("\n")
         temp_path.replace(path)
-        temp_path = None
     except OSError as error:
         raise StorageError(f"Не удалось сохранить {path}: {error}") from error
     finally:
         # Если временный файл остался после ошибки - убираем его
-        if temp_path is not None:
+        if temp_path.exists():
             try:
-                temp_path.unlink(missing_ok=True)
+                temp_path.unlink()
             except OSError:
                 pass
 
@@ -115,7 +131,7 @@ class JsonMonitoringRepository(MonitoringRepository):
                 if not isinstance(item, dict):
                     raise TypeError("Запись сервера должна быть словарём.")
                 server = _read_server(item)
-                name_key = server.name.casefold()
+                name_key = server.name.lower()
                 if name_key in seen_names:
                     raise ValidationError("Имена серверов в хранилище повторяются.")
                 seen_names.add(name_key)
@@ -128,11 +144,14 @@ class JsonMonitoringRepository(MonitoringRepository):
             for item in raw_alerts:
                 if not isinstance(item, dict):
                     raise TypeError("Запись предупреждения должна быть словарём.")
+                reading_data = item["reading"]
+                if not isinstance(reading_data, dict):
+                    raise TypeError("Поле reading должно быть словарём.")
                 alert = Alert(
                     item["server_name"],
                     datetime.fromisoformat(item["timestamp"]),
                     item["resource"],
-                    _read_reading(item["reading"]),
+                    ResourceReading(**reading_data),
                 )
                 alerts.append(alert)
 
@@ -170,7 +189,6 @@ class JsonMonitoringRepository(MonitoringRepository):
 
 # Вспомогательные функции для чтения и подготовки данных к JSON
 
-
 def _require_list(value: object) -> list[Any]:
     if not isinstance(value, list):
         raise TypeError("Ожидается список записей.")
@@ -190,8 +208,8 @@ def _read_server(data: dict[str, Any]) -> BaseServer:
             raise TypeError("Запись замера должна быть словарём.")
         measurement = Measurement(
             timestamp=datetime.fromisoformat(sample["timestamp"]),
-            cpu=_read_reading(sample["cpu"]),
-            ram=_read_reading(sample["ram"]),
+            cpu=ResourceReading(**sample["cpu"]),
+            ram=ResourceReading(**sample["ram"]),
         )
         history.append(measurement)
 
@@ -210,16 +228,11 @@ def _read_server(data: dict[str, Any]) -> BaseServer:
     )
 
 
-def _read_reading(data: object) -> ResourceReading:
-    if not isinstance(data, dict):
-        raise TypeError("Показание ресурса должно быть словарём.")
-    return ResourceReading(load=data["load"], threshold=data["threshold"])
-
-
-def _reading_to_dict(reading: ResourceReading) -> dict[str, int]:
+def _reading_to_dict(reading: ResourceReading) -> dict[str, Any]:
     return {
         "load": reading.load,
         "threshold": reading.threshold,
+        "exceeded": reading.exceeded,
     }
 
 
