@@ -332,7 +332,6 @@ class ReportService:
 
 # Вспомогательные функции для подсчёта статистики и форматирования
 
-
 def _build_server_status(server: BaseServer) -> ServerStatus:
     latest = server.latest
     cpu_stats: ResourceStatistics | None = None
