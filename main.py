@@ -10,10 +10,10 @@ from pathlib import Path
 
 # Главная функция: создаёт папку data, настраивает логи и запускает меню
 def main() -> int:
-    # Находим папку server_monitor; если файл запущен напрямую, добавляем корень в sys.path
+    # Находим корень проекта и добавляем его в sys.path при прямом запуске
     project_dir = Path(__file__).resolve().parent
     if not __package__:
-        sys.path.insert(0, str(project_dir.parent))
+        sys.path.insert(0, str(project_dir))
 
     # Подключаем нужные классы проекта
     from server_monitor.cli.console_menu import ConsoleMenu
